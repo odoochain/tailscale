@@ -11585,3 +11585,52 @@ func TestEnableSSHRequiresAdminOnWindows(t *testing.T) {
 		})
 	}
 }
+
+func TestToggleRDPRequiresAdminOnWindows(t *testing.T) {
+	envknob.Setenv("TS_DEBUG_FAKE_GOOS", "windows")
+	t.Cleanup(func() { envknob.Setenv("TS_DEBUG_FAKE_GOOS", "") })
+
+	off := (&ipn.Prefs{}).View()
+	on := (&ipn.Prefs{RunRDP: true}).View()
+	user := &ipnauth.TestActor{}
+	admin := &ipnauth.TestActor{LocalAdmin: true}
+
+	tests := []struct {
+		name    string
+		actor   ipnauth.Actor
+		prefs   ipn.PrefsView
+		wantRDP bool
+		wantErr bool
+	}{
+		{"non-admin-enable", user, off, true, true},
+		{"non-admin-disable", user, on, false, true},
+		{"non-admin-keep-on", user, on, true, false},
+		{"non-admin-keep-off", user, off, false, false},
+		{"admin-enable", admin, off, true, false},
+		{"admin-disable", admin, on, false, false},
+		{"tailscaled-enable", ipnauth.Self, off, true, false},
+		{"tailscaled-disable", ipnauth.Self, on, false, false},
+	}
+	lb := newTestLocalBackend(t)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mp := &ipn.MaskedPrefs{RunRDPSet: true, Prefs: ipn.Prefs{RunRDP: tt.wantRDP}}
+			lb.mu.Lock()
+			err := lb.checkEditPrefsAccessLocked(tt.actor, tt.prefs, mp)
+			lb.mu.Unlock()
+			if (err != nil) != tt.wantErr {
+				t.Errorf("checkEditPrefsAccessLocked err = %v; want error: %v", err, tt.wantErr)
+			}
+		})
+	}
+
+	// Verify StartAs also blocks non-admin toggling via UpdatePrefs.
+	lb.ForTest().SetPrefs(&ipn.Prefs{RunRDP: false})
+	if err := lb.StartAs(ipn.Options{UpdatePrefs: &ipn.Prefs{RunRDP: true}}, user); !errors.Is(err, errRDPRequiresLocalAdmin) {
+		t.Errorf("StartAs(non-admin enable) = %v; want errRDPRequiresLocalAdmin", err)
+	}
+	lb.ForTest().SetPrefs(&ipn.Prefs{RunRDP: true})
+	if err := lb.StartAs(ipn.Options{UpdatePrefs: &ipn.Prefs{RunRDP: false}}, user); !errors.Is(err, errRDPRequiresLocalAdmin) {
+		t.Errorf("StartAs(non-admin disable) = %v; want errRDPRequiresLocalAdmin", err)
+	}
+}
